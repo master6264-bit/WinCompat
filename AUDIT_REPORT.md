@@ -1,17 +1,16 @@
-# Phase 4 Self-Audit Report
+# Phase 4.1 Self-Audit & Investigation Report
 
-## 1. Architecture & Code Audit
-- **Runtime Isolation:** `WineRuntime` and `ProcessSupervisor` isolate all subprocess execution from any UI layer.
-- **Subprocess Safety:** `ProcessSupervisor` uses `Foundation.Process` with explicit `executableURL` and `[String]` arguments—zero shell interpolation.
-- **Path Validation:** `PrefixManager` rejects empty names, `/`, and `..` traversal. `PEArchitectureInspector` validates file existence and bounds-checks `e_lfanew` using `UInt64` arithmetic before indexing.
-- **Process Termination:** `ProcessSupervisor` tracks active PIDs, supports cancellation, and sends `SIGTERM` followed by `SIGKILL` after a 2-second grace period.
-- **Concurrency:** Swift 6 strict concurrency (`Sendable` types, `actor ProcessSupervisor`).
+## 1. Evidence-Based Diagnosis
+- **Wine Binary Architecture:** Inspected `/Applications/Wine Devel.app/Contents/Resources/wine/bin/wine` (WineHQ-devel `11.23`) with `file` and `lipo -info`: it is a **non-fat `x86_64` Mach-O** executable (runs via Rosetta 2, not ARM64-native).
+- **Root Cause of Execution Failure:** `xattr -l "/Applications/Wine Devel.app"` confirms `com.apple.quarantine` is set. Running `wineboot --init` exits immediately with **exit code `9` (`SIGKILL`)** from macOS Gatekeeper/AMFI, and `wine --version` fails for the same reason (causing `RuntimeDiscovery` to report `version=unknown`).
+- **Security Compliance:** Gatekeeper quarantine was **not** removed or bypassed (`xattr -d` / `spctl --master-disable` / `sudo` were not used).
 
-## 2. Security Audit
-- No `sudo` used.
-- No macOS security protections disabled (Gatekeeper `com.apple.quarantine` on `Wine Stable.app` was intentionally preserved).
-- Existing `wine-7.7` (`/opt/homebrew/bin/wine64`), `Whisky.app`, `Game Porting Toolkit.app`, and `CrossOver` were not modified.
+## 2. Runtime Comparison (Apple Silicon)
+| Candidate | Arch | WoW64 | License | Status on Host |
+| :--- | :--- | :--- | :--- | :--- |
+| `gcenx/wine/wine@devel` (11.23) | `x86_64` (Rosetta 2) | Yes | LGPL-2.1 | Installed at `/Applications/Wine Devel.app` (awaiting Gatekeeper approval) |
+| `gcenx/wine/wine-stable` (11.0_1) | `x86_64` (Rosetta 2) | Yes | LGPL-2.1 | Uninstalled (cask symlink conflict) |
+| Legacy `wine-7.7` (GPTK 1.1) | `x86_64` (Rosetta 2) | No | Mixed | Preserved untouched at `/opt/homebrew/bin/wine64` |
 
-## 3. Environment & Toolchain Findings
-- `XCTest` and `Testing` modules are not included in `/Library/Developer/CommandLineTools` without `Xcode.app`; therefore, `WinCompatRunner` was added as a SwiftPM executable target to run unit and integration tests.
-- `swift build` requires `--build-system native` on this macOS 27.3 / Swift 6.4.2 Command Line Tools setup.
+## 3. Recommended Production Candidate
+`gcenx/wine/wine@devel` (`11.23`) is the recommended initial candidate once approved by the user in **System Settings → Privacy & Security**, due to its modern WoW64 support, LGPL-2.1 licensing, and active maintenance.
