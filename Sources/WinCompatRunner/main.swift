@@ -1,0 +1,194 @@
+import Foundation
+import Core
+
+struct TestFailure: Error, CustomStringConvertible {
+    let description: String
+}
+
+func assert(_ condition: Bool, _ message: String) throws {
+    if !condition {
+        throw TestFailure(description: message)
+    }
+}
+
+func makeSyntheticPE(machine: UInt16) -> Data {
+    var data = Data(count: 128)
+    data[0] = 0x4D
+    data[1] = 0x5A
+    data[0x3C] = 0x40
+    data[64] = 0x50
+    data[65] = 0x45
+    data[66] = 0x00
+    data[67] = 0x00
+    data[68] = UInt8(machine & 0xFF)
+    data[69] = UInt8((machine >> 8) & 0xFF)
+    return data
+}
+
+func runUnitTests() async throws {
+    print("=== Running Core Unit Tests ===")
+
+    // PE Architecture Inspector
+    let inspector = PEArchitectureInspector()
+    try assert(try inspector.inspect(data: makeSyntheticPE(machine: 0x014C)) == .x86, "x86 PE failed")
+    try assert(try inspector.inspect(data: makeSyntheticPE(machine: 0x8664)) == .x64, "x64 PE failed")
+    try assert(try inspector.inspect(data: makeSyntheticPE(machine: 0xAA64)) == .arm64, "arm64 PE failed")
+
+    do {
+        _ = try inspector.inspect(data: Data([0x00, 0x01]))
+        throw TestFailure(description: "Expected fileTooSmall")
+    } catch PEInspectionError.fileTooSmall {}
+
+    var badDOS = makeSyntheticPE(machine: 0x8664)
+    badDOS[0] = 0x00
+    do {
+        _ = try inspector.inspect(data: badDOS)
+        throw TestFailure(description: "Expected invalidDOSHeader")
+    } catch PEInspectionError.invalidDOSHeader {}
+
+    var badPE = makeSyntheticPE(machine: 0x8664)
+    badPE[64] = 0x00
+    do {
+        _ = try inspector.inspect(data: badPE)
+        throw TestFailure(description: "Expected invalidPESignature")
+    } catch PEInspectionError.invalidPESignature {}
+
+    do {
+        _ = try inspector.inspect(data: makeSyntheticPE(machine: 0x1234))
+        throw TestFailure(description: "Expected unsupportedMachine")
+    } catch PEInspectionError.unsupportedMachine {}
+    print("[PASS] PEArchitectureInspector unit tests")
+
+    // PrefixManager
+    let tempRoot = FileManager.default.temporaryDirectory
+        .appendingPathComponent("WinCompatUnit-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    let manager = PrefixManager(rootDirectory: tempRoot)
+    let runtimeA = RuntimeDescriptor(
+        id: "wine-arm64-11.0",
+        name: "Wine",
+        version: "wine-11.0",
+        binaryArchitecture: .arm64,
+        wineBinaryURL: URL(fileURLWithPath: "/usr/bin/true"),
+        wineserverBinaryURL: nil,
+        winebootBinaryURL: nil
+    )
+    let runtimeB = RuntimeDescriptor(
+        id: "wine-x86_64-7.7",
+        name: "Wine",
+        version: "wine-7.7",
+        binaryArchitecture: .x86_64,
+        wineBinaryURL: URL(fileURLWithPath: "/usr/bin/true"),
+        wineserverBinaryURL: nil,
+        winebootBinaryURL: nil
+    )
+
+    let prefixURL = try manager.createPrefix(named: "test-bottle", for: runtimeA)
+    try manager.validateCompatibility(at: prefixURL, with: runtimeA)
+
+    do {
+        try manager.validateCompatibility(at: prefixURL, with: runtimeB)
+        throw TestFailure(description: "Expected runtimeMismatch")
+    } catch PrefixError.runtimeMismatch {}
+
+    do {
+        try manager.deletePrefix(at: prefixURL, confirmed: false)
+        throw TestFailure(description: "Expected deletionNotConfirmed")
+    } catch PrefixError.deletionNotConfirmed {}
+
+    try manager.deletePrefix(at: prefixURL, confirmed: true)
+    try assert(!FileManager.default.fileExists(atPath: prefixURL.path), "Prefix should be deleted")
+    print("[PASS] PrefixManager unit tests")
+
+    // ProcessSupervisor
+    let supervisor = ProcessSupervisor()
+    let echoResult = try await supervisor.run(
+        executableURL: URL(fileURLWithPath: "/bin/echo"),
+        arguments: ["hello-wincompat"]
+    )
+    try assert(echoResult.succeeded, "echo failed")
+    try assert(echoResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "hello-wincompat", "echo stdout mismatch")
+
+    do {
+        _ = try await supervisor.run(executableURL: URL(fileURLWithPath: "/nonexistent/binary"))
+        throw TestFailure(description: "Expected executableNotFound")
+    } catch ProcessSupervisorError.executableNotFound {}
+    print("[PASS] ProcessSupervisor unit tests")
+}
+
+func runIntegrationTests() async throws {
+    print("\n=== Running Runtime Integration Tests (Tests 1-7) ===")
+    let tempRoot = FileManager.default.temporaryDirectory
+        .appendingPathComponent("WinCompatIntegration-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    // TEST 1: Runtime discovery
+    let discovery = RuntimeDiscovery()
+    let runtimes = await discovery.discoverRuntimes()
+    try assert(!runtimes.isEmpty, "TEST 1 FAILED: No Wine runtime discovered")
+    let descriptor = runtimes[0]
+    print("[PASS] TEST 1: Runtime discovery -> id=\(descriptor.id), version=\(descriptor.version), arch=\(descriptor.binaryArchitecture.rawValue), path=\(descriptor.wineBinaryURL.path)")
+
+    let supervisor = ProcessSupervisor()
+    let runtime = WineRuntime(descriptor: descriptor, supervisor: supervisor)
+    let prefixManager = PrefixManager(rootDirectory: tempRoot)
+
+    // TEST 2: Prefix creation
+    let prefixURL = try prefixManager.createPrefix(named: "poc-prefix", for: descriptor)
+    try prefixManager.validateCompatibility(at: prefixURL, with: descriptor)
+    print("[PASS] TEST 2: Prefix creation -> \(prefixURL.path)")
+
+    // TEST 3: Prefix initialization
+    let bootResult = try await runtime.initializePrefix(at: prefixURL, timeout: 60.0)
+    try assert(bootResult.exitCode == 0, "TEST 3 FAILED: wineboot --init exited with \(bootResult.exitCode): \(bootResult.stderr)")
+    print("[PASS] TEST 3: wineboot --init -> exitCode=0, duration=\(String(format: "%.2fs", bootResult.duration))")
+
+    // TEST 4 & 6: Windows executable execution & PE inspection
+    let cmdExe = prefixURL.appendingPathComponent("drive_c/windows/system32/cmd.exe")
+    try assert(FileManager.default.fileExists(atPath: cmdExe.path), "cmd.exe missing after wineboot")
+    let inspector = PEArchitectureInspector()
+    let cmdArch = try inspector.inspect(fileAt: cmdExe)
+    print("[PASS] TEST 6: cmd.exe PE architecture -> \(cmdArch.rawValue)")
+
+    let execResult = try await runtime.runExecutable(
+        cmdExe,
+        arguments: ["/c", "echo", "WINCOMPAT_POC_OK"],
+        inPrefix: prefixURL,
+        timeout: 30.0
+    )
+    try assert(execResult.exitCode == 0, "TEST 4 FAILED: cmd.exe exited with \(execResult.exitCode)")
+    try assert(execResult.stdout.contains("WINCOMPAT_POC_OK"), "TEST 4 FAILED: expected WINCOMPAT_POC_OK, got '\(execResult.stdout)'")
+    print("[PASS] TEST 4: Windows cmd.exe execution -> exitCode=0, stdout='WINCOMPAT_POC_OK'")
+
+    // TEST 5: Process termination
+    let shutdownResult = try await runtime.shutdownPrefix(at: prefixURL)
+    try assert(shutdownResult.exitCode == 0, "TEST 5 FAILED: wineserver -k exited with \(shutdownResult.exitCode)")
+    let activeCount = await supervisor.activeProcessCount
+    try assert(activeCount == 0, "TEST 5 FAILED: \(activeCount) active processes remain")
+    try prefixManager.deletePrefix(at: prefixURL, confirmed: true)
+    print("[PASS] TEST 5: wineserver -k clean shutdown & prefix cleanup")
+
+    // TEST 7: Repeated initialization
+    for iteration in 1...2 {
+        let repURL = try prefixManager.createPrefix(named: "repeat-\(iteration)", for: descriptor)
+        let repBoot = try await runtime.initializePrefix(at: repURL, timeout: 60.0)
+        try assert(repBoot.exitCode == 0, "TEST 7 FAILED on iteration \(iteration)")
+        _ = try await runtime.shutdownPrefix(at: repURL)
+        try prefixManager.deletePrefix(at: repURL, confirmed: true)
+        print("[PASS] TEST 7 (iteration \(iteration)): wineboot --init -> duration=\(String(format: "%.2fs", repBoot.duration))")
+    }
+}
+
+let unitOnly = CommandLine.arguments.contains("--unit-only")
+do {
+    try await runUnitTests()
+    if !unitOnly {
+        try await runIntegrationTests()
+    }
+    print("\nALL REQUESTED TESTS PASSED.")
+} catch {
+    fputs("TEST FAILURE: \(error)\n", stderr)
+    exit(1)
+}
