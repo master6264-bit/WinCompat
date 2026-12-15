@@ -297,6 +297,45 @@ if let subcommand = args.first(where: { !$0.hasPrefix("-") }) {
             let library = try ApplicationLibrary(databaseURL: appSupport.appendingPathComponent("library.sqlite"))
             let apps = try library.listApplications()
             try printJSON(apps)
+        case "register":
+            guard args.count >= 3 else {
+                fputs("{\"error\":\"invalid_arguments\",\"message\":\"Usage: WinCompatRunner register <display-name> <relative-exe-path>\"}\n", stderr)
+                exit(2)
+            }
+            let displayName = args[1]
+            let relExePath = args[2]
+            let runtimes = await RuntimeDiscovery().discoverRuntimes()
+            guard let descriptor = runtimes.first else {
+                fputs("{\"error\":\"runtime_missing\",\"message\":\"No compatible Wine runtime found\"}\n", stderr)
+                exit(1)
+            }
+            let runtime = WineRuntime(descriptor: descriptor)
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+                .appendingPathComponent("WinCompat", isDirectory: true)
+            let prefixManager = PrefixManager(rootDirectory: appSupport.appendingPathComponent("Prefixes", isDirectory: true))
+            let prefixURL = try prefixManager.createPrefix(named: "\(displayName)-Prefix", for: descriptor)
+            _ = try await runtime.initializePrefix(at: prefixURL)
+            let exeURL = prefixURL.appendingPathComponent(relExePath)
+            guard FileManager.default.fileExists(atPath: exeURL.path) else {
+                fputs("{\"error\":\"executable_missing\",\"message\":\"Executable not found at \(exeURL.path)\"}\n", stderr)
+                exit(1)
+            }
+            let library = try ApplicationLibrary(databaseURL: appSupport.appendingPathComponent("library.sqlite"))
+            let lifecycle = ApplicationLifecycleService(
+                prefixManager: prefixManager,
+                installerService: InstallerService(prefixManager: prefixManager),
+                library: library
+            )
+            let app = try await lifecycle.registerApplication(
+                displayName: displayName,
+                sourcePath: exeURL.path,
+                executableURL: exeURL,
+                prefixURL: prefixURL,
+                runtime: descriptor,
+                graphicsBackend: .wined3d,
+                architecture: .x64
+            )
+            try printJSON(app)
         case "app-info", "status", "launch", "terminate":
             guard args.count >= 2, let appID = UUID(uuidString: args[1]) else {
                 fputs("{\"error\":\"invalid_arguments\",\"message\":\"Usage: WinCompatRunner \(subcommand) <application-uuid>\"}\n", stderr)
@@ -314,7 +353,7 @@ if let subcommand = args.first(where: { !$0.hasPrefix("-") }) {
                 try printJSON(app)
             } else if subcommand == "status" {
                 let prefixManager = PrefixManager(rootDirectory: appSupport.appendingPathComponent("Prefixes", isDirectory: true))
-                let prefixURL = prefixManager.rootDirectory.appendingPathComponent(app.prefixID.uuidString, isDirectory: true)
+                let prefixURL = resolvePrefixURL(for: app.prefixID, in: prefixManager.rootDirectory, manager: prefixManager)
                 let prefixExists = FileManager.default.fileExists(atPath: prefixURL.path)
                 try printJSON([
                     "applicationId": app.id.uuidString,
@@ -329,7 +368,7 @@ if let subcommand = args.first(where: { !$0.hasPrefix("-") }) {
                 }
                 let runtime = WineRuntime(descriptor: descriptor)
                 let prefixManager = PrefixManager(rootDirectory: appSupport.appendingPathComponent("Prefixes", isDirectory: true))
-                let prefixURL = prefixManager.rootDirectory.appendingPathComponent(app.prefixID.uuidString, isDirectory: true)
+                let prefixURL = resolvePrefixURL(for: app.prefixID, in: prefixManager.rootDirectory, manager: prefixManager)
                 let lifecycle = ApplicationLifecycleService(
                     prefixManager: prefixManager,
                     installerService: InstallerService(prefixManager: prefixManager),
@@ -372,4 +411,19 @@ do {
 } catch {
     fputs("TEST FAILURE: \(error)\n", stderr)
     exit(1)
+}
+
+private func resolvePrefixURL(for prefixID: UUID, in rootDirectory: URL, manager: PrefixManager) -> URL {
+    let direct = rootDirectory.appendingPathComponent(prefixID.uuidString, isDirectory: true)
+    if FileManager.default.fileExists(atPath: direct.path) {
+        return direct
+    }
+    if let contents = try? FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil) {
+        for url in contents {
+            if let meta = try? manager.loadMetadata(at: url), meta.id == prefixID {
+                return url
+            }
+        }
+    }
+    return direct
 }
