@@ -165,6 +165,26 @@ func runUnitTests() async throws {
     try library.delete(id: app.id)
     try assert(try library.listApplications().isEmpty, "Expected empty library after delete")
     print("[PASS] ApplicationLibrary SQLite & migration unit tests")
+
+    // ArchiveExtractor (corrupt archive + unsupported format)
+    let extractor = ArchiveExtractor()
+    let corruptZip = installerRoot.appendingPathComponent("corrupt.zip")
+    try Data([0x50, 0x4B, 0x00, 0x00]).write(to: corruptZip)
+    do {
+        _ = try await extractor.extract(archiveAt: corruptZip, to: installerRoot.appendingPathComponent("out"))
+        throw TestFailure(description: "Expected corruptArchive")
+    } catch ArchiveError.corruptArchive {}
+    print("[PASS] ArchiveExtractor unit tests")
+
+    // ExecutableDiscovery
+    let fakePrefix = installerRoot.appendingPathComponent("fake-prefix", isDirectory: true)
+    let appDir = fakePrefix.appendingPathComponent("drive_c/Program Files/TestApp", isDirectory: true)
+    try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+    try makeSyntheticPE(machine: 0x8664).write(to: appDir.appendingPathComponent("TestApp.exe"))
+    try makeSyntheticPE(machine: 0x8664).write(to: appDir.appendingPathComponent("Uninstall.exe"))
+    let discovered = ExecutableDiscovery().discoverCandidates(inPrefix: fakePrefix)
+    try assert(discovered.count == 1 && discovered[0].url.lastPathComponent == "TestApp.exe", "Expected only TestApp.exe")
+    print("[PASS] ExecutableDiscovery unit tests")
 }
 
 func runIntegrationTests() async throws {
