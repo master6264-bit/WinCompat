@@ -251,6 +251,63 @@ func runIntegrationTests() async throws {
     }
 }
 
+func printJSON<T: Encodable>(_ value: T) throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    let data = try encoder.encode(value)
+    if let str = String(data: data, encoding: .utf8) {
+        print(str)
+    }
+}
+
+struct CLIDiagnosticsPayload: Encodable {
+    let macOSVersion: String
+    let hardwareArchitecture: String
+    let physicalMemoryBytes: UInt64
+    let availableDiskBytes: Int64
+    let graphicsBackends: [GraphicsBackendDescriptor]
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+if let subcommand = args.first(where: { !$0.hasPrefix("-") }) {
+    do {
+        switch subcommand {
+        case "runtimes":
+            let runtimes = await RuntimeDiscovery().discoverRuntimes()
+            try printJSON(runtimes.map { [
+                "id": $0.id,
+                "name": $0.name,
+                "version": $0.version,
+                "arch": $0.binaryArchitecture.rawValue,
+                "wineBinary": $0.wineBinaryURL.path
+            ] })
+        case "diagnostics":
+            let env = EnvironmentAudit().collect()
+            let backends = GraphicsBackendDiscovery().discoverBackends()
+            try printJSON(CLIDiagnosticsPayload(
+                macOSVersion: env.macOSVersion,
+                hardwareArchitecture: env.hardwareArchitecture,
+                physicalMemoryBytes: env.physicalMemoryBytes,
+                availableDiskBytes: env.availableDiskBytes,
+                graphicsBackends: backends
+            ))
+        case "apps":
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+                .appendingPathComponent("WinCompat", isDirectory: true)
+            let library = try ApplicationLibrary(databaseURL: appSupport.appendingPathComponent("library.sqlite"))
+            let apps = try library.listApplications()
+            try printJSON(apps)
+        default:
+            fputs("Unknown subcommand: \(subcommand). Supported: runtimes, diagnostics, apps\n", stderr)
+            exit(2)
+        }
+        exit(0)
+    } catch {
+        fputs("CLI ERROR: \(error)\n", stderr)
+        exit(1)
+    }
+}
+
 let unitOnly = CommandLine.arguments.contains("--unit-only")
 do {
     try await runUnitTests()
