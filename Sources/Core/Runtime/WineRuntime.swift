@@ -49,12 +49,25 @@ public struct WineRuntime: RuntimeProvider {
             )
         }
         let env = baseEnvironment(for: prefixURL)
-        return try await supervisor.run(
+        let result = try await supervisor.run(
             executableURL: wineserver,
             arguments: ["-k"],
             environment: env,
             timeout: 15.0
         )
+        // wineserver -k exits with 1 when no wineserver is currently running for this prefix.
+        if result.exitCode == 1 && result.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ProcessResult(
+                executablePath: result.executablePath,
+                arguments: result.arguments,
+                exitCode: 0,
+                stdout: result.stdout,
+                stderr: result.stderr,
+                duration: result.duration,
+                wasTerminated: result.wasTerminated
+            )
+        }
+        return result
     }
 
     private func baseEnvironment(for prefixURL: URL) -> [String: String] {

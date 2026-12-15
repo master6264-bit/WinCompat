@@ -14,6 +14,10 @@ let package = Package(
         .executable(
             name: "WinCompatRunner",
             targets: ["WinCompatRunner"]
+        ),
+        .executable(
+            name: "WinCompatApp",
+            targets: ["WinCompatApp"]
         )
     ],
     targets: [
@@ -25,6 +29,11 @@ let package = Package(
             name: "WinCompatRunner",
             dependencies: ["Core"],
             path: "Sources/WinCompatRunner"
+        ),
+        .executableTarget(
+            name: "WinCompatApp",
+            dependencies: ["Core"],
+            path: "Sources/WinCompatApp"
         ),
         .testTarget(
             name: "CoreTests",
