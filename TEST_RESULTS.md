@@ -1,18 +1,33 @@
-# Phase 4.1 Test Results
+# WinCompat Test Results (Phase 4.2B)
 
-**Command:** `SWIFT_BACKTRACE=enable=no swift run --build-system native WinCompatRunner`
+**Host:** Apple M4 MacBook Air, 16 GB unified memory, macOS 27.3 (`26C5056a`), `arm64`, Rosetta 2 active, Swift 6.4.2 (Command Line Tools only, no Xcode.app).
 
-## Unit Tests
-- **PEArchitectureInspector:** **PASS** (`x86`, `x64`, `arm64`, malformed DOS/PE/size/machine rejection)
-- **PrefixManager:** **PASS** (creation, runtime mismatch rejection, unconfirmed deletion rejection, confirmed deletion)
-- **ProcessSupervisor:** **PASS** (stdout capture, missing executable error handling)
+## Build & Unit Test Results
 
-## Runtime Integration Tests (Tests 1–7) against `Wine Devel.app` (11.23)
-- **Bundle Recovery (Phase 4.2A):** **PASS** — `/Applications/Wine Devel.app` restored via `brew reinstall --cask --no-binaries gcenx/wine/wine@devel`.
-- **TEST 1 (Runtime discovery):** **PASS** — Discovered `/Applications/Wine Devel.app/Contents/Resources/wine/bin/wine` (`x86_64`). `version` reported `unknown` because Gatekeeper killed `wine --version`.
-- **TEST 2 (Prefix creation):** **PASS** — Created isolated prefix with `.wincompat-prefix.json`.
-- **TEST 3 (Prefix initialization / `wineboot --init`):** **BLOCKED** — `spctl --assess` reports `rejected (source=no usable signature)` with `com.apple.quarantine` set; awaiting user approval in System Settings → Privacy & Security.
-- **TEST 4 (Windows executable execution):** **BLOCKED** (by TEST 3).
-- **TEST 5 (Process termination):** **BLOCKED** (by TEST 3).
-- **TEST 6 (PE architecture inspection):** **PASS** (synthetic PE unit tests); real `cmd.exe` inspection **BLOCKED** (by TEST 3).
-- **TEST 7 (Repeated initialization):** **BLOCKED** (by TEST 3).
+| Check | Command | Status | Notes |
+|---|---|---|---|
+| SwiftPM default build | `swift build` | **FAIL** | `SessionFailedError: Unknown error parsing property list` (XCBuild backend issue without Xcode.app) |
+| SwiftPM native build | `swift build --build-system native` | **PASS** | Compiles cleanly in 0.29s |
+| SwiftPM `swift test` | `swift test --build-system native` | **FAIL** | `no such module 'Testing'` (Swift Testing framework not in CLT without Xcode.app) |
+| `WinCompatRunner` unit tests | `swift run --build-system native WinCompatRunner --unit-only` | **PASS** | `PEArchitectureInspector`, `PrefixManager`, `ProcessSupervisor` all pass |
+
+## Runtime Integration Test Results
+
+### A. `/Applications/Wine Devel.app` (Wine 11.23, `gcenx/wine/wine@devel`)
+- **Status:** **BLOCKED** (Gatekeeper)
+- `codesign -dvvv`: `code object is not signed at all`
+- `spctl --assess --verbose=4`: `rejected (source=no usable signature)`
+- `xattr -l`: `com.apple.quarantine: 0181;6b1bc313;;82BA1AC6-41B0-4B52-8786-DE73F24D5D15`
+- Executing `wine --version` hung/blocked awaiting macOS Gatekeeper approval.
+
+### B. `/opt/homebrew/bin/wine64` (`wine-7.7 (Game Porting Toolkit 1.1)`)
+
+| Test | Status | Result & Measurements |
+|---|---|---|
+| 1. Runtime execution (`wine64 --version`) | **PASS** | `wine-7.7 (Game Porting Toolkit 1.1)`, `x86_64` Mach-O |
+| 2. Prefix initialization (`wineboot --init`) | **PASS** | Exit code `0`, duration `18.05s`, isolated prefix created (`dosdevices`, `drive_c`, `.update-timestamp`) |
+| 3. Windows x64 PE (`system32/cmd.exe`) | **PASS** | `PE32+ x86-64`, exit code `0`, stdout `WINCOMPAT_WINE64_OK` |
+| 4. Windows x86 PE (`syswow64/cmd.exe`) | **PASS** | `PE32 Intel 80386`, exit code `0`, stdout `X86_OK` |
+| 5. Official Windows installer (`7z2409-x64.exe /S`) | **PASS** | PE32 GUI installer, exit code `0`, installed to `drive_c/Program Files/7-Zip/`, prefix size `338M` |
+| 6. Installed application launch (`7z.exe`) | **PASS** | `7-Zip 24.09 (x64)`, exit code `0` |
+| 7. Wineserver shutdown & cleanup (`wineserver -k`) | **PASS** | Clean shutdown and temporary prefix removal |

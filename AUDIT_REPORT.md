@@ -1,16 +1,13 @@
-# Phase 4.1 Self-Audit & Investigation Report
+# WinCompat Architecture & Security Audit (Phase 4.2B)
 
-## 1. Evidence-Based Diagnosis
-- **Wine Binary Architecture:** Inspected `/Applications/Wine Devel.app/Contents/Resources/wine/bin/wine` (WineHQ-devel `11.23`) with `file` and `lipo -info`: it is a **non-fat `x86_64` Mach-O** executable (runs via Rosetta 2, not ARM64-native).
-- **Root Cause of Execution Failure:** `xattr -l "/Applications/Wine Devel.app"` confirms `com.apple.quarantine` is set. Running `wineboot --init` exits immediately with **exit code `9` (`SIGKILL`)** from macOS Gatekeeper/AMFI, and `wine --version` fails for the same reason (causing `RuntimeDiscovery` to report `version=unknown`).
-- **Security Compliance:** Gatekeeper quarantine was **not** removed or bypassed (`xattr -d` / `spctl --master-disable` / `sudo` were not used).
+## Strengths
+- **No shell interpolation**: `ProcessSupervisor` executes `Foundation.Process` with explicit `executableURL` and `arguments: [String]`.
+- **Prefix isolation**: `PrefixManager` records `PrefixMetadata` (runtime ID, version, architecture) and rejects mismatched runtimes (`PrefixError.runtimeMismatch`).
+- **Safe deletion**: `PrefixManager.deletePrefix` requires `confirmed: true`.
 
-## 2. Runtime Comparison (Apple Silicon)
-| Candidate | Arch | WoW64 | License | Status on Host |
-| :--- | :--- | :--- | :--- | :--- |
-| `gcenx/wine/wine@devel` (11.23) | `x86_64` (Rosetta 2) | Yes | LGPL-2.1 | Installed at `/Applications/Wine Devel.app` (awaiting Gatekeeper approval) |
-| `gcenx/wine/wine-stable` (11.0_1) | `x86_64` (Rosetta 2) | Yes | LGPL-2.1 | Uninstalled (cask symlink conflict) |
-| Legacy `wine-7.7` (GPTK 1.1) | `x86_64` (Rosetta 2) | No | Mixed | Preserved untouched at `/opt/homebrew/bin/wine64` |
-
-## 3. Recommended Production Candidate
-`gcenx/wine/wine@devel` (`11.23`) is the recommended initial candidate once approved by the user in **System Settings → Privacy & Security**, due to its modern WoW64 support, LGPL-2.1 licensing, and active maintenance.
+## Identified Weaknesses & Technical Debt
+1. **`RuntimeDiscovery.defaultCandidatePaths` is incomplete**: Does not include `/opt/homebrew/bin/wine64` (GPTK 1.1).
+2. **`RuntimeDiscovery` does not filter Gatekeeper-blocked runtimes**: If `wine --version` times out or is blocked by Gatekeeper, `discoverRuntimes()` still returns the descriptor with `version = "unknown"` instead of marking it invalid/blocked.
+3. **SwiftPM `swift test` incompatibility with CLT-only hosts**: `CoreTests` and `RuntimeIntegrationTests` import `Testing`, which is unavailable without full `Xcode.app`. `WinCompatRunner` is required on CLT-only machines.
+4. **No `GraphicsBackend` abstraction yet**: Graphics backend selection (WineD3D, DXMT, DXVK, D3DMetal) is not yet modeled in `Core`.
+5. **No `InstallerService` / archive extraction**: Untrusted installer and archive handling is not yet implemented.
