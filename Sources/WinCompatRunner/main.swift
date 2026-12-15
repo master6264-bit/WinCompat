@@ -297,8 +297,62 @@ if let subcommand = args.first(where: { !$0.hasPrefix("-") }) {
             let library = try ApplicationLibrary(databaseURL: appSupport.appendingPathComponent("library.sqlite"))
             let apps = try library.listApplications()
             try printJSON(apps)
+        case "app-info", "status", "launch", "terminate":
+            guard args.count >= 2, let appID = UUID(uuidString: args[1]) else {
+                fputs("{\"error\":\"invalid_arguments\",\"message\":\"Usage: WinCompatRunner \(subcommand) <application-uuid>\"}\n", stderr)
+                exit(2)
+            }
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+                .appendingPathComponent("WinCompat", isDirectory: true)
+            let library = try ApplicationLibrary(databaseURL: appSupport.appendingPathComponent("library.sqlite"))
+            let apps = try library.listApplications()
+            guard let app = apps.first(where: { $0.id == appID }) else {
+                fputs("{\"error\":\"not_found\",\"message\":\"Application \(appID) not found\"}\n", stderr)
+                exit(1)
+            }
+            if subcommand == "app-info" {
+                try printJSON(app)
+            } else if subcommand == "status" {
+                let prefixManager = PrefixManager(rootDirectory: appSupport.appendingPathComponent("Prefixes", isDirectory: true))
+                let prefixURL = prefixManager.rootDirectory.appendingPathComponent(app.prefixID.uuidString, isDirectory: true)
+                let prefixExists = FileManager.default.fileExists(atPath: prefixURL.path)
+                try printJSON([
+                    "applicationId": app.id.uuidString,
+                    "status": app.status.rawValue,
+                    "prefixExists": prefixExists ? "true" : "false"
+                ])
+            } else {
+                let runtimes = await RuntimeDiscovery().discoverRuntimes()
+                guard let descriptor = runtimes.first(where: { $0.id == app.runtimeID }) ?? runtimes.first else {
+                    fputs("{\"error\":\"runtime_missing\",\"message\":\"No compatible Wine runtime found\"}\n", stderr)
+                    exit(1)
+                }
+                let runtime = WineRuntime(descriptor: descriptor)
+                let prefixManager = PrefixManager(rootDirectory: appSupport.appendingPathComponent("Prefixes", isDirectory: true))
+                let prefixURL = prefixManager.rootDirectory.appendingPathComponent(app.prefixID.uuidString, isDirectory: true)
+                let lifecycle = ApplicationLifecycleService(
+                    prefixManager: prefixManager,
+                    installerService: InstallerService(prefixManager: prefixManager),
+                    library: library
+                )
+                if subcommand == "launch" {
+                    let result = try await lifecycle.launch(applicationID: appID, prefixURL: prefixURL, using: runtime, timeout: 60.0)
+                    try printJSON([
+                        "applicationId": appID.uuidString,
+                        "exitCode": "\(result.exitCode)",
+                        "status": result.exitCode == 0 ? "exited" : "failed"
+                    ])
+                } else {
+                    let result = try await lifecycle.terminatePrefix(at: prefixURL, using: runtime)
+                    try printJSON([
+                        "applicationId": appID.uuidString,
+                        "exitCode": "\(result.exitCode)",
+                        "terminated": "true"
+                    ])
+                }
+            }
         default:
-            fputs("Unknown subcommand: \(subcommand). Supported: runtimes, diagnostics, apps\n", stderr)
+            fputs("Unknown subcommand: \(subcommand). Supported: runtimes, diagnostics, apps, app-info, status, launch, terminate\n", stderr)
             exit(2)
         }
         exit(0)
