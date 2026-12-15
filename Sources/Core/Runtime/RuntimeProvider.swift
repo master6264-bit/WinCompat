@@ -8,12 +8,53 @@ public enum RuntimeBinaryArchitecture: String, Sendable, Codable, Equatable {
     case unknown = "unknown"
 }
 
+/// Validation state of a discovered runtime installation.
+public enum RuntimeValidationStatus: String, Sendable, Codable, Equatable {
+    case available = "available"
+    case missing = "missing"
+    case invalid = "invalid"
+    case blocked = "blocked"
+    case incompatible = "incompatible"
+    case requiresAttention = "requires_attention"
+}
+
+/// Structured validation result for a runtime candidate.
+public struct RuntimeValidationResult: Sendable, Equatable {
+    public let descriptor: RuntimeDescriptor?
+    public let candidatePath: String
+    public let resolvedPath: String
+    public let status: RuntimeValidationStatus
+    public let requiresRosetta: Bool
+    public let missingDependencies: [String]
+    public let reason: String
+
+    public init(
+        descriptor: RuntimeDescriptor?,
+        candidatePath: String,
+        resolvedPath: String,
+        status: RuntimeValidationStatus,
+        requiresRosetta: Bool,
+        missingDependencies: [String] = [],
+        reason: String
+    ) {
+        self.descriptor = descriptor
+        self.candidatePath = candidatePath
+        self.resolvedPath = resolvedPath
+        self.status = status
+        self.requiresRosetta = requiresRosetta
+        self.missingDependencies = missingDependencies
+        self.reason = reason
+    }
+}
+
 /// Describes a discovered compatibility runtime installation.
 public struct RuntimeDescriptor: Sendable, Equatable {
     public let id: String
     public let name: String
     public let version: String
     public let binaryArchitecture: RuntimeBinaryArchitecture
+    public let supportedPEArchitectures: [PEArchitecture]
+    public let requiresRosetta: Bool
     public let wineBinaryURL: URL
     public let wineserverBinaryURL: URL?
     public let winebootBinaryURL: URL?
@@ -23,6 +64,8 @@ public struct RuntimeDescriptor: Sendable, Equatable {
         name: String,
         version: String,
         binaryArchitecture: RuntimeBinaryArchitecture,
+        supportedPEArchitectures: [PEArchitecture] = [.x86, .x64],
+        requiresRosetta: Bool = false,
         wineBinaryURL: URL,
         wineserverBinaryURL: URL?,
         winebootBinaryURL: URL?
@@ -31,6 +74,8 @@ public struct RuntimeDescriptor: Sendable, Equatable {
         self.name = name
         self.version = version
         self.binaryArchitecture = binaryArchitecture
+        self.supportedPEArchitectures = supportedPEArchitectures
+        self.requiresRosetta = requiresRosetta
         self.wineBinaryURL = wineBinaryURL
         self.wineserverBinaryURL = wineserverBinaryURL
         self.winebootBinaryURL = winebootBinaryURL

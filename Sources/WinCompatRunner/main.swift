@@ -115,6 +115,56 @@ func runUnitTests() async throws {
         throw TestFailure(description: "Expected executableNotFound")
     } catch ProcessSupervisorError.executableNotFound {}
     print("[PASS] ProcessSupervisor unit tests")
+
+    // RuntimeDiscovery validation
+    let discovery = RuntimeDiscovery()
+    let missingValidation = await discovery.validateRuntime(at: "/nonexistent/wine64")
+    try assert(missingValidation.status == .missing, "Expected missing status")
+    print("[PASS] RuntimeDiscovery validation unit tests")
+
+    // GraphicsBackendDiscovery
+    let graphicsBackends = GraphicsBackendDiscovery().discoverBackends()
+    try assert(graphicsBackends.contains(where: { $0.kind == .wined3d && $0.status == .available }), "WineD3D should be available")
+    print("[PASS] GraphicsBackendDiscovery unit tests")
+
+    // InstallerService classification
+    let installerRoot = FileManager.default.temporaryDirectory
+        .appendingPathComponent("WinCompatInstallerUnit-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: installerRoot, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: installerRoot) }
+
+    let installerService = InstallerService(prefixManager: PrefixManager(rootDirectory: installerRoot))
+    let msiURL = installerRoot.appendingPathComponent("setup.msi")
+    try Data([0x01, 0x02]).write(to: msiURL)
+    let msiClass = try installerService.classify(fileAt: msiURL)
+    try assert(msiClass.kind == .msi, "Expected .msi classification")
+
+    let exeURL = installerRoot.appendingPathComponent("app.exe")
+    try makeSyntheticPE(machine: 0x8664).write(to: exeURL)
+    let exeClass = try installerService.classify(fileAt: exeURL)
+    try assert(exeClass.kind == .exe && exeClass.peArchitecture == .x64, "Expected x64 .exe classification")
+    print("[PASS] InstallerService classification unit tests")
+
+    // ApplicationLibrary SQLite persistence & migrations
+    let dbURL = installerRoot.appendingPathComponent("library.sqlite")
+    let library = try ApplicationLibrary(databaseURL: dbURL)
+    try assert(try library.currentSchemaVersion() == 1, "Expected schema version 1")
+    let app = InstalledApplication(
+        displayName: "7-Zip",
+        sourcePath: "/tmp/7z2409-x64.exe",
+        installedExecutablePath: "drive_c/Program Files/7-Zip/7z.exe",
+        prefixID: UUID(),
+        runtimeID: "wine-x86_64-wine-7.7",
+        runtimeVersion: "wine-7.7",
+        graphicsBackend: .wined3d,
+        architecture: .x64
+    )
+    try library.upsert(app)
+    let listed = try library.listApplications()
+    try assert(listed.count == 1 && listed[0].displayName == "7-Zip", "Expected 7-Zip in library")
+    try library.delete(id: app.id)
+    try assert(try library.listApplications().isEmpty, "Expected empty library after delete")
+    print("[PASS] ApplicationLibrary SQLite & migration unit tests")
 }
 
 func runIntegrationTests() async throws {
