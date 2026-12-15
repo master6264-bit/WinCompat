@@ -65,16 +65,31 @@ public actor ApplicationLifecycleService {
         try prefixManager.validateCompatibility(at: prefixURL, with: runtime.descriptor)
 
         let execURL = prefixURL.standardizedFileURL.appendingPathComponent(app.installedExecutablePath)
-        let result = try await runtime.runExecutable(
-            execURL,
-            arguments: app.launchArguments,
-            inPrefix: prefixURL,
-            timeout: timeout
-        )
 
-        app.lastLaunchedAt = Date()
-        try library.upsert(app)
-        return result
+        do {
+            let result = try await runtime.runExecutable(
+                execURL,
+                arguments: app.launchArguments,
+                inPrefix: prefixURL,
+                timeout: timeout
+            )
+            app.lastLaunchedAt = Date()
+            app.status = result.exitCode == 0 ? .installed : .failed
+            try library.upsert(app)
+            return result
+        } catch {
+            app.status = .failed
+            try? library.upsert(app)
+            throw error
+        }
+    }
+
+    /// Cleanly terminates all Wine processes inside the prefix for recovery or shutdown.
+    public func terminatePrefix(
+        at prefixURL: URL,
+        using runtime: any RuntimeProvider
+    ) async throws -> ProcessResult {
+        try await runtime.shutdownPrefix(at: prefixURL)
     }
 
     /// Removes an application from the library without deleting its prefix.
